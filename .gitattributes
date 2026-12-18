@@ -1,0 +1,2 @@
+# Unity 的文本资源统一用 LF，避免 Windows 上的 autocrlf 把场景和资源改写成 CRLF
+* text=auto eol=lf
