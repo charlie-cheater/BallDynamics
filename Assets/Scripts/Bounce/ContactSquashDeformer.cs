@@ -123,6 +123,18 @@ public class ContactSquashDeformer : MonoBehaviour
         _prof.Fillet = Mathf.Min(rimSoftness * _R, 0.5f * _prof.RimArc);
     }
 
+    /// <summary>
+    /// 压扁角度 alpha 对应的压扁形状厚度（沿法线，相对半径），含顶面压平。
+    /// 控制器用它决定接触阶段球心离墙多远：压得越浅形状越厚，球心也要离墙越远
+    /// </summary>
+    public float SquashThickness(float alpha)
+    {
+        alpha = Mathf.Clamp(alpha, 0f, 1.5f);
+        float rho = Mathf.PI / (Mathf.PI - alpha + Mathf.Sin(alpha));
+        float flat = Mathf.Lerp(1f, topFlatten, SmoothStep(0f, 1.4f, alpha));
+        return rho * (1f + Mathf.Cos(alpha)) * flat;
+    }
+
     /// <summary>世界坐标下的形变函数：p 为未形变的球面点</summary>
     Vector3 Eval(Vector3 p)
     {
