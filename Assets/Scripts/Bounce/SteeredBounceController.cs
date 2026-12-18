@@ -3,8 +3,9 @@ using UnityEngine;
 
 /// <summary>
 /// 可控反弹，分四个阶段：触地后沿速度方向拉长的形状折叠成贴地的压扁形状（蓄力的倒放），
-/// 蓄力时从压扁形状沿出射方向逐渐拉长，然后蹬地——球心抬回、接触面积逐渐收缩后离地。
-/// 触地压缩时底座带着入射的水平动量滑行、刹住，球顶靠惯性相对底座前冲；蹬地时水平速度沿出射方向重新加速。
+/// 蓄力时从压扁形状沿出射方向逐渐拉长；蓄力一结束就以出射速度离地（离地初期是整个反弹最快的阶段），
+/// 蹬地阶段只是让形状追上刚体——球心抬回、底面松开。
+/// 触地压缩时底座带着入射的水平动量滑行、刹住，球顶靠惯性相对底座前冲。
 /// 形变只有一族：沿一条轴伸缩的形状（飞行中沿速度方向，蓄力时沿出射方向），
 /// 再由 ContactSquashDeformer 和贴地的截球体压扁形状按 AnchorBlend 插值。
 /// </summary>
@@ -43,7 +44,7 @@ public class SteeredBounceController : MonoBehaviour
     public float compressionTime = 0.05f;
     [Tooltip("蓄力时长（秒），压扁在这段时间转向出射方向并拉长")]
     public float chargeTime = 0.05f;
-    [Tooltip("蹬地时长（秒）：球心抬回刚体位置，接触面积逐渐收缩后球才离地")]
+    [Tooltip("离地后形状追上刚体的时长（秒）：球心抬回刚体位置、底面松开。离地那一瞬间球就已经是出射速度")]
     public float pushTime = 0.06f;
     [Tooltip("触地后底座保留入射速度的水平分量，并在贴地后这段时间内减速到零（秒）：动量带进压扁过程，0 = 触地即停。默认等于压缩时间：先滑行再刹住")]
     public float slideTime = 0.05f;
@@ -122,6 +123,7 @@ public class SteeredBounceController : MonoBehaviour
     Vector3 _slideVelocity;       // 触地后保留的水平速度
     float _slideStart;            // 开始减速的时刻 = 渲染位置贴地的时刻（_phaseStart 进蓄力时会被重置，不能复用）
     Vector3 _leadMax;             // 压缩末端球顶相对底座的前冲位移
+    Vector3 _takeOffOffset;       // 离地瞬间球心相对刚体的偏移，蹬地阶段衰减到零
     Vector3 _groundAtContact;     // 触地时的地面点和渲染位置，压扁形状的锚点由此跟着滑行走
     Vector3 _transformAtContact;
     readonly RaycastHit[] _hits = new RaycastHit[4];
@@ -160,20 +162,13 @@ public class SteeredBounceController : MonoBehaviour
         if (!Mathf.Approximately(gravityScale, 1f))
             _rb.AddForce(Physics.gravity * (gravityScale - 1f), ForceMode.Acceleration);
 
-        if (_phase != Phase.Flight && !_debugHold)
+        if ((_phase == Phase.Compress || _phase == Phase.Charge) && !_debugHold)
         {
-            // 触地后的水平速度：底座带着入射的水平分量滑行，贴地后在 slideTime 内平滑减速到零；
-            // 蹬地阶段沿出射方向重新加速，离地时水平分量正好等于出射速度的水平分量，不会突然横窜
+            // 触地后的水平速度：底座带着入射的水平分量滑行，贴地后在 slideTime 内平滑减速到零。
+            // 蹬地阶段不接管速度——球已经是自由的出射运动
             float sinceSlide = Time.time - _slideStart;
             Vector3 tangent = _slideVelocity * (1f - Mathf.SmoothStep(0f, 1f, sinceSlide / Mathf.Max(slideTime, 1e-3f)));
-            if (_phase == Phase.Push)
-            {
-                // 蹬地：剩下的滑行速度平滑过渡到出射速度的水平分量（滑行已停时就是从零加速）
-                float k = Mathf.SmoothStep(0f, 1f, (Time.time - _phaseStart) / Mathf.Max(pushTime, 1e-3f));
-                tangent = Vector3.Lerp(tangent, Vector3.ProjectOnPlane(_launchDir * _outSpeed, GroundNormal), k);
-            }
-            Vector3 v = _rb.linearVelocity;
-            _rb.linearVelocity = Vector3.Dot(v, GroundNormal) * GroundNormal + tangent;
+            _rb.linearVelocity = Vector3.Dot(_rb.linearVelocity, GroundNormal) * GroundNormal + tangent;
         }
 
         bool flying = _phase == Phase.Flight && !_debugHold;
@@ -206,8 +201,8 @@ public class SteeredBounceController : MonoBehaviour
         if (_debugHold) return;
 
         // 压扁形状的锚点跟着滑行走：每帧用插值后的渲染位置更新（放在 FixedUpdate 里一帧才更新一次，
-        // 滑行时形状会一步一停）
-        if (_phase != Phase.Flight)
+        // 滑行时形状会一步一停）。离地之后锚点留在离地点，不再跟着球走
+        if (_phase == Phase.Compress || _phase == Phase.Charge)
             GroundPoint = _groundAtContact
                 + Vector3.ProjectOnPlane(transform.position - _transformAtContact, GroundNormal);
 
@@ -252,24 +247,26 @@ public class SteeredBounceController : MonoBehaviour
             SquashAngle = _squashTarget;
             AxialOffset = GroundedCenterOffset();
             TopLead = _leadMax * (1f - e);
-            if (v >= 1f)
-            {
-                _phase = Phase.Push;
-                _phaseStart = Time.time;
-            }
+            if (v >= 1f) TakeOff();
         }
         else if (_phase == Phase.Push)
         {
-            // 蹬地：保持沿出射方向的伸长，球心抬回刚体位置，接触面积逐渐收缩；
-            // 水平速度在 FixedUpdate 里沿出射方向重新加速
+            // 蹬地：球在 TakeOff 时就已经以出射速度飞出（纵向和横向一起启动，没有贴着地面横移的一段），
+            // 这里只让形状追上刚体：在离地瞬间的球心偏移上做先快后慢的衰减——球心 = 刚体位置 + 衰减中的偏移，
+            // 速度从一开始就是“出射速度 + 抬起速度”，逐帧递减，离地初期是整个反弹最快的阶段。
+            // 偏移量不能用“到地面锚点的当前向量”再插值：那样刚体的位移初期只按很小的权重计入，起步会偏慢
             float w = Mathf.Clamp01((Time.time - _phaseStart) / Mathf.Max(pushTime, 1e-4f));
-            float e = w * w * (3f - 2f * w);
+            float e = 1f - (1f - w) * (1f - w);
             Strain = chargeStretch;
             AnchorBlend = Mathf.Lerp(ChargeBlendEnd, 1f, e);
-            SquashAngle = _squashTarget * Mathf.Cos(w * Mathf.PI * 0.5f);
-            AxialOffset = Vector3.Lerp(GroundedCenterOffset(), Vector3.zero, e);
+            SquashAngle = _squashTarget * (1f - e);
+            AxialOffset = _takeOffOffset * (1f - e);
             TopLead = Vector3.zero;
-            if (w >= 1f) Launch();
+            if (w >= 1f)
+            {
+                _strainVel = releaseKick;
+                _phase = Phase.Flight;
+            }
         }
         else
         {
@@ -365,19 +362,20 @@ public class SteeredBounceController : MonoBehaviour
         _slideStart = _phaseStart;
     }
 
-    /// <summary>离地：蹬地结束时伸缩形状的球心已回到刚体上，保持伸长量射出，形变交给弹簧回弹</summary>
-    void Launch()
+    /// <summary>
+    /// 离地：蓄力一结束就以出射速度射出，纵向和横向同时启动。此时伸缩形状的球心还压在地面点上方
+    /// contactCenterHeight 处，由蹬地阶段抬回刚体（见 Update），之后形变交给弹簧回弹
+    /// </summary>
+    void TakeOff()
     {
         _rb.linearVelocity = _launchDir * _outSpeed;
         _rb.angularVelocity = Vector3.zero;
         DeformAxis = _launchDir;
         Strain = chargeStretch;
-        _strainVel = releaseKick;
-        AnchorBlend = 1f;
-        SquashAngle = 0f;
-        AxialOffset = Vector3.zero;
+        _takeOffOffset = GroundedCenterOffset(); // 离地瞬间球心相对刚体的偏移（压在地面上方），蹬地阶段把它衰减到零
         _lastBounceTime = Time.time;
-        _phase = Phase.Flight;
+        _phase = Phase.Push;
+        _phaseStart = Time.time;
 
         if (BounceLog.Count > 200) BounceLog.RemoveAt(0);
         BounceLog.Add(string.Format(
