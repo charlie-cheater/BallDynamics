@@ -41,3 +41,7 @@ crashlytics-build.properties
 
 # 调试验证截图（不是项目资源）
 /Screenshots/
+
+# ZCode 本地配置（含本机绝对路径，不提交）
+.zcode/
+zcode.json
