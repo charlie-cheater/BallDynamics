@@ -88,18 +88,20 @@ public class BallTuningPanel : MonoBehaviour
     void BuildRows(Component ctrl, Component deform)
     {
         Add(ctrl,   "launchSpeed",         "Speed (m/s)",           1f,    60f,   1);
+        Add(ctrl,   "bounceAngleJitter",   "Bounce jitter (deg)",   0f,    45f,   0);
         Add(ctrl,   "stretchPerSpeed",     "Flight stretch/speed",  0f,    0.06f, 3);
         Add(ctrl,   "maxStretch",          "Flight stretch max",    0f,    0.5f,  2);
         Add(ctrl,   "maxSquashAngle",      "Squash angle max",      0f,    85f,   0);
         Add(ctrl,   "squashRefSpeed",      "Squash ref speed",      0.5f,  15f,   1);
         Add(ctrl,   "contactCenterHeight", "Contact center height", 0.3f,  1f,    2);
+        Add(ctrl,   "edgeSquash",          "Edge squash (ratio)",   0f,    1f,    2);
         Add(deform, "topFlatten",          "Top flatten",           0.5f,  1f,    2);
         Add(deform, "bulgeRatio",          "Bulge ratio",           0f,    1f,    2);
         Add(ctrl,   "topLeadTime",         "Top lead time",         0f,    0.05f, 3);
         Add(ctrl,   "maxTopLead",          "Top lead max",          0f,    0.5f,  2);
         Add(ctrl,   "impactLead",          "Impact lead",           0f,    0.5f,  2);
         Add(ctrl,   "chargeStretch",       "Charge stretch",        0f,    0.8f,  2);
-        Add(ctrl,   "burstRatio",         "Burst speed ratio",     0f,    1f,    2);
+        Add(ctrl,   "burstRatio",         "Burst speed ratio",     0f,    2f,    2);
         Add(ctrl,   "burstDecay",         "Burst decay time",      0.02f, 0.5f,  2);
         Add(ctrl,   "burstStretch",       "Burst stretch",         0f,    1f,    2);
         Add(ctrl,   "compressionTime",     "Compression time",      0.01f, 0.15f, 3);

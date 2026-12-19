@@ -3,12 +3,15 @@ using UnityEngine;
 
 /// <summary>
 /// 打砖块式的弹球：无重力、恒速直线飞行，撞到场地任何一面墙（地面、天花板、左右墙）都按镜面反射——
-/// 只改变方向，速率不变，在封闭场地里不断往复。
+/// 只改变方向，速率不变，在封闭场地里不断往复；出射方向再加一个小角度的随机偏转（bounceAngleJitter），
+/// 免得在墙和障碍物之间走进一条闭合的折线。
 /// 反弹形变分四个阶段，对任意朝向的墙面通用：
 /// 撞墙后沿速度方向拉长的形状折叠成贴墙的压扁形状（蓄力的倒放），
 /// 蓄力时从压扁形状沿反射方向逐渐拉长；蓄力一结束就以反射后的速度离墙（离墙初期是整个反弹最快的阶段），
 /// 离墙阶段只是让形状追上刚体——球心抬回、底面松开。
 /// 撞墙压缩时底座带着切向动量沿墙滑行、刹住，球顶靠惯性相对底座前冲。
+/// 撞到方块的面时压扁的底面不伸出面的边缘：接触点离边缘越近压得越浅，撞到棱上按 edgeSquash 收缩（见 FitSquash）。
+/// 擦棱（入射速度里朝向棱的法向分量不到一半）时接触反应按比例减弱：滑行的减速和离墙爆发都乘上这个占比（见 _graze）。
 /// 形变只有一族：沿一条轴伸缩的形状（飞行中沿速度方向，蓄力时沿出射方向），
 /// 再由 ContactSquashDeformer 和贴墙的截球体压扁形状按 AnchorBlend 插值。
 /// </summary>
@@ -18,10 +21,12 @@ public class SteeredBounceController : MonoBehaviour
     enum Phase { Flight, Compress, Charge, Push }
 
     [Header("运动（打砖块）")]
-    [Tooltip("初始出射角度（度，相对 +x 轴，在 xy 平面内）。墙面是镜面反射，这个角度会一直保持；限制在 10°–80°，免得来回走同一条直线")]
+    [Tooltip("初始出射角度（度，相对 +x 轴，在 xy 平面内）。墙面是镜面反射，撞墙是镜面反射再加随机偏转（bounceAngleJitter），偏转为 0 时这个角度一直保持。限制在 10°–80°，免得来回走同一条直线")]
     [Range(10f, 80f)] public float launchPitch = 62f;
     [Tooltip("飞行速度（m/s），恒定不变：无重力、直线飞行、撞墙只改变方向。运行时修改（检视面板或 BallTuningPanel）立即生效：当前速度按新速率缩放，方向不变")]
     public float launchSpeed = 30f;
+    [Tooltip("反弹方向的随机偏移（度）：每次撞墙，出射方向在镜面反射的基础上随机转 −该值 到 +该值，免得球在墙和障碍物之间走进一条闭合的折线后永远重复。0 = 严格的镜面反射")]
+    [Range(0f, 45f)] public float bounceAngleJitter = 15f;
     [Tooltip("初始朝右（+x）出射；关闭则朝左")]
     public bool launchRight = true;
 
@@ -44,6 +49,8 @@ public class SteeredBounceController : MonoBehaviour
     public float squashRefSpeed = 5.34f;
     [Tooltip("满压扁时接触阶段球心离墙面的距离（相对半径），越低底面越大。撞得浅、压得薄时，按压扁形状的厚度同比放大")]
     public float contactCenterHeight = 0.59f;
+    [Tooltip("接触点落在面的边缘上（撞到方块的棱）时，压扁量乘以这个比例。压扁的底面不会伸出面的边缘：接触点离边缘越近，压扁量从正常值平滑收缩到这个比例。墙与墙相接的拐角不算边缘。0 = 撞到棱上不压扁")]
+    [Range(0f, 1f)] public float edgeSquash = 0.4f;
     [Tooltip("蓄力末端沿出射方向的伸长量（相对半径）；离墙后保持这个伸长量")]
     public float chargeStretch = 0.8f;
     [Tooltip("顶面前冲：压缩期间球顶比底座多走的沿墙距离 = min(入射切向速度, 一半飞行速度) × 此值（秒）。底座刹住时球顶靠惯性继续向前，0 = 关闭")]
@@ -67,7 +74,7 @@ public class SteeredBounceController : MonoBehaviour
 
     [Header("弹出爆发")]
     [Tooltip("离墙瞬间的速度超出匀速的比例：0.5 = 以 1.5 倍匀速弹出，再衰减回匀速。0 = 不加速")]
-    public float burstRatio = 1f;
+    public float burstRatio = 1.8f;
     [Tooltip("多出来的速度衰减到所剩无几所用的时间（秒）")]
     public float burstDecay = 0.087f;
     [Tooltip("爆发期间额外的拉伸量（相对半径），随多出来的速度一起衰减。离墙时球被弹出速度拉得更长")]
@@ -131,12 +138,25 @@ public class SteeredBounceController : MonoBehaviour
     Vector3 _transformAtContact;
     ContactSquashDeformer _deformer;   // 用来按压扁量算出压扁形状的厚度
     float _contactCenterHeight;        // 本次接触球心离墙面的距离（相对半径）
+    float _squashNow;                  // 本次接触当前用的压扁角（弧度）：_squashTarget 按接触点离边缘的距离收缩之后（见 FitSquash）
+    float _squashStart, _squashPeak;   // 本次接触开始时的压扁角、过程中达到的最大值（只用于 BounceLog）
+    float _graze = 1f;                 // 撞棱时接触反应的强度（0–1）：入射速度的法向占比越大越接近 1，1 = 和撞墙一样。撞墙、撞面恒为 1
+    BoxCollider _faceBox;              // 本次接触撞到的盒子碰撞体（墙或方块）。地面是网格碰撞体，这里是空，接触圆面不受限制
+    Bounds _faceBounds;                // 盒子在世界坐标下的范围。盒子没有旋转，包围盒就是它的真实范围
+    int _faceAxis;                     // 接触面的法线沿哪根坐标轴（0 = x，1 = y，2 = z）
+    bool _faceEdge;                    // 撞在棱上：法线不沿坐标轴，真正的接触面只有棱这一个点
+    readonly bool[] _edgeOpen = new bool[4];   // 接触面的四条边里哪些是自由边（边缘之外球可以悬空过去）：−i、+i、−j、+j
+    readonly Collider[] _overlapBuffer = new Collider[8];
+    const float EdgeProbe = 0.05f;     // 判断一条边是不是自由边时，底面越过边缘多远去试（米）
+    const float EdgeReach = 2f;        // 离接触点超过这个距离的边整次接触都滑不到，不用判断（米）
+    const float AnchorReach = 1f;      // 从球心找真实墙面的射线的最大长度超出半径的部分（米），要够得着连续碰撞检测提前停下的距离
     float _normalSpeed;                // 入射速度的法向分量
     bool _contactVisible;              // 刚体是否已经贴到墙面（FixedUpdate 里按物理位置判定）
     bool _compressStarted;             // Update 是否已经推进过压缩（用来在第一帧记 _phaseStart 和清 _slideClock）
     float _slideClock;                 // 滑行减速的时钟（秒）：随压缩推进在 Update 里累加，压缩不推进它就不走
     const float ContactGap = 0.03f;    // 球面离墙多近算贴到墙面（米）：撞地面/天花板时连续碰撞检测本来就停在这个距离内，不用补
     const float ContactTimeout = 1f;   // 等贴墙的安全兜底（秒），只在球被卡住时起作用；正常的等待由位置决定（见 Update）
+    const float MinLeaveNormal = 0.05f; // 出射方向在墙面法线上的最小分量：随机偏转不能把球转回墙里
 
     void Awake()
     {
@@ -245,6 +265,8 @@ public class SteeredBounceController : MonoBehaviour
             float slideScale = sliding
                 ? 1f - Mathf.SmoothStep(0f, 1f, _slideClock / Mathf.Max(slideTime, 1e-3f))
                 : preSlideRatio;
+            // 擦棱（_graze < 1）：切向速度里只有 _graze 这一份照上面的规则减速，其余的原样带走
+            if (_graze < 1f) slideScale = Mathf.Lerp(1f, slideScale, _graze);
             Vector3 tangent = _slideVelocity * slideScale;
             Vector3 along = Vector3.Dot(_rb.linearVelocity, GroundNormal) * GroundNormal;
 
@@ -286,8 +308,12 @@ public class SteeredBounceController : MonoBehaviour
         // 压扁形状的锚点跟着滑行走：每帧用插值后的渲染位置更新（放在 FixedUpdate 里一帧才更新一次，
         // 滑行时形状会一步一停）。离墙之后锚点留在离墙点，不再跟着球走
         if (_phase == Phase.Compress || _phase == Phase.Charge)
+        {
             GroundPoint = _groundAtContact
                 + Vector3.ProjectOnPlane(transform.position - _transformAtContact, GroundNormal);
+            FitSquash(); // 接触点跟着滑行走，离边缘的距离每帧都在变
+            if (_squashNow > _squashPeak) _squashPeak = _squashNow;
+        }
 
         if (_phase == Phase.Compress)
         {
@@ -322,7 +348,7 @@ public class SteeredBounceController : MonoBehaviour
             float s = Mathf.Sin(Mathf.Clamp01(raw) * Mathf.PI * 0.5f);
             Strain = _impactStrain * (1f - s);
             AnchorBlend = 1f - s;
-            SquashAngle = _squashTarget * s;
+            SquashAngle = _squashNow * s;
             AxialOffset = Vector3.Lerp(Vector3.zero, ContactCenterOffset(), s);
             // 球顶跟着惯性继续向前冲，底座已经在减速：越压越向前倾。
             // 再叠一个撞击前冲：压缩刚开始那一帧球顶就先往前带一下，随压缩消退——贴墙的前几帧球只沿法向靠近，
@@ -343,7 +369,7 @@ public class SteeredBounceController : MonoBehaviour
             Strain = chargeStretch * e;
             DeformAxis = Vector3.Slerp(_impactAxis, _launchDir, e).normalized;
             AnchorBlend = ChargeBlendEnd * e;
-            SquashAngle = _squashTarget;
+            SquashAngle = _squashNow;
             AxialOffset = ContactCenterOffset();
             TopLead = _leadMax * (1f - e);
             if (v >= 1f) TakeOff();
@@ -358,7 +384,7 @@ public class SteeredBounceController : MonoBehaviour
             float w = Mathf.Clamp01((Time.time - _phaseStart) / Mathf.Max(pushTime, 1e-4f));
             Strain = Mathf.Lerp(chargeStretch, FlightStrainTarget(), w);
             AnchorBlend = Mathf.Lerp(ChargeBlendEnd, 1f, w);
-            SquashAngle = _squashTarget * (1f - w);
+            SquashAngle = _squashNow * (1f - w);
             AxialOffset = _takeOffOffset * (1f - w);
             TopLead = Vector3.zero;
             if (w >= 1f)
@@ -418,7 +444,7 @@ public class SteeredBounceController : MonoBehaviour
             // 碰撞体是零弹性的，求解器在同步里已经把法向速度吃掉了，所以用本步之前的速度判断：< 0 = 朝墙面运动
             float approach = Vector3.Dot(_prevVelocity, n);
             if (approach > -0.05f) return; // 正在离开墙面，或者只是擦过
-            BeginContact(n, -approach, _prevVelocity);
+            BeginContact(n, -approach, _prevVelocity, collision.collider);
             return;
         }
 
@@ -435,7 +461,100 @@ public class SteeredBounceController : MonoBehaviour
         // FixedUpdate 在补齐停球间隙。反射它的话球刚贴到墙就被弹开，来回震荡
         if (Vector3.Dot(n, GroundNormal) > 0.99f) return;
         // 蓄力中撞上另一面墙：球已经压扁并开始拉长，不再重新压缩，蓄力从当前进度续上
-        BeginContact(n, -approachCorner, incoming, _phase == Phase.Charge);
+        BeginContact(n, -approachCorner, incoming, collision.collider, _phase == Phase.Charge);
+    }
+
+    /// <summary>
+    /// 记下这次接触的面：撞到的是哪个盒子、法线沿哪根轴、哪几条边是自由边。
+    /// 形变模型把接触面当成无限大的平面，墙没问题；方块的面只有 2.5 m 宽，压扁的底面会伸出面的边缘、悬在空中。
+    /// 所以接触圆面的半径不能超过接触点到最近一条自由边的距离（见 FitSquash）。
+    /// 自由边指边缘之外球可以悬空过去：把一个半径为球半径一半的球放在"底面刚好越过边缘"的球心位置上，不碰到别的东西。
+    /// 墙与墙相接的拐角不算，那里另一面墙就在旁边
+    /// </summary>
+    void SetContactFace(Vector3 normal, Collider collider, Vector3 point)
+    {
+        _faceBox = collider as BoxCollider;
+        _faceAxis = 0;
+        _faceEdge = false;
+        for (int k = 0; k < 4; k++) _edgeOpen[k] = false;
+        if (_faceBox == null) return;
+
+        _faceBounds = _faceBox.bounds;
+        Vector3 a = new Vector3(Mathf.Abs(normal.x), Mathf.Abs(normal.y), Mathf.Abs(normal.z));
+        if (a.y > a[_faceAxis]) _faceAxis = 1;
+        if (a.z > a[_faceAxis]) _faceAxis = 2;
+        // 法线不沿坐标轴：球擦到了盒子的棱，真正的接触面只有棱这一个点
+        _faceEdge = a[_faceAxis] < 0.999f;
+        if (_faceEdge) return;
+
+        int i = (_faceAxis + 1) % 3, j = (_faceAxis + 2) % 3;
+        for (int k = 0; k < 4; k++)
+        {
+            int ax = k < 2 ? i : j;
+            bool positive = (k & 1) == 1;
+            float edge = positive ? _faceBounds.max[ax] : _faceBounds.min[ax];
+            float dist = positive ? edge - point[ax] : point[ax] - edge;
+            if (dist > EdgeReach) continue;
+
+            Vector3 probe = point;
+            probe[ax] = edge + (positive ? EdgeProbe : -EdgeProbe);
+            probe[_faceAxis] += Radius * Mathf.Sign(normal[_faceAxis]);
+            int hits = Physics.OverlapSphereNonAlloc(probe, 0.5f * Radius, _overlapBuffer, ~0,
+                QueryTriggerInteraction.Ignore);
+            bool blocked = false;
+            for (int h = 0; h < hits; h++)
+                if (_overlapBuffer[h].attachedRigidbody != _rb) { blocked = true; break; }
+            _edgeOpen[k] = !blocked;
+        }
+    }
+
+    /// <summary>
+    /// 接触点到最近一条自由边的距离（米），可以为负：接触点已经滑出了边缘。
+    /// 没有自由边时是无穷远；撞在棱上时是 0
+    /// </summary>
+    float EdgeDistance()
+    {
+        if (_faceEdge) return 0f;
+        if (_faceBox == null) return float.PositiveInfinity;
+
+        int i = (_faceAxis + 1) % 3, j = (_faceAxis + 2) % 3;
+        Vector3 p = GroundPoint;
+        float d = float.PositiveInfinity;
+        if (_edgeOpen[0]) d = Mathf.Min(d, p[i] - _faceBounds.min[i]);
+        if (_edgeOpen[1]) d = Mathf.Min(d, _faceBounds.max[i] - p[i]);
+        if (_edgeOpen[2]) d = Mathf.Min(d, p[j] - _faceBounds.min[j]);
+        if (_edgeOpen[3]) d = Mathf.Min(d, _faceBounds.max[j] - p[j]);
+        return d;
+    }
+
+    /// <summary>
+    /// 本次接触实际用的压扁角：接触圆面的半径不超过接触点到最近一条自由边的距离，
+    /// 正好在边缘上时收缩到 edgeSquash 倍（见 SetContactFace）。球心离墙的距离跟着压扁量走。
+    /// 接触点滑出边缘之后圆面继续缩小：它悬在边缘外的部分不超过 edgeSquash 对应的半径，再滑出去一个半径就缩到零
+    /// </summary>
+    void FitSquash()
+    {
+        float alpha = _squashTarget;
+        _contactCenterHeight = contactCenterHeight;
+        if (_deformer != null)
+        {
+            float rEdge = _deformer.SquashBaseRadius(alpha * Mathf.Clamp01(edgeSquash)) * Radius;
+            float d = EdgeDistance();
+            float limit = d >= 0f ? Mathf.Max(rEdge, d) : Mathf.Max(0f, rEdge + d);
+            if (_deformer.SquashBaseRadius(alpha) * Radius > limit)
+                alpha = _deformer.SquashAngleForBaseRadius(limit / Radius);
+            _squashNow = alpha;
+
+            // 压得越浅，压扁形状越厚，球心离墙的距离也同比放大（满压扁时就是 contactCenterHeight）。
+            // 球心还按满压扁的高度放的话，蓄力时拉长的形状会伸进墙里被切掉，可见厚度反而比压扁形状还薄
+            float full = _deformer.SquashThickness(maxSquashAngle * Mathf.Deg2Rad);
+            if (full > 1e-3f)
+                _contactCenterHeight *= _deformer.SquashThickness(alpha) / full;
+        }
+        else
+        {
+            _squashNow = alpha;
+        }
     }
 
     /// <summary>
@@ -444,7 +563,7 @@ public class SteeredBounceController : MonoBehaviour
     /// 压缩中拐角：压缩从头来一遍，形状从当前的拉伸量过渡到新墙面上的压扁形状（这时拉伸量已经消退得差不多）。
     /// 蓄力中拐角（fromCharge）：球已经压扁，不再压缩，直接在新墙面上续上蓄力
     /// </summary>
-    void BeginContact(Vector3 normal, float normalSpeed, Vector3 incoming, bool fromCharge = false)
+    void BeginContact(Vector3 normal, float normalSpeed, Vector3 incoming, Collider collider, bool fromCharge = false)
     {
         _rb.angularVelocity = Vector3.zero;
 
@@ -452,11 +571,28 @@ public class SteeredBounceController : MonoBehaviour
         // 再跳过去。连续碰撞检测会让球停在离墙还有一段距离的位置，这段距离由 FixedUpdate 贴墙期间走完；
         // 压扁形状以真实的墙面点为锚贴在墙上（见 ContactSquashDeformer）
         //
-        // 连续碰撞检测报出的接触点在球上而不在墙面上，改用从球心沿法线反方向的射线求墙面上的点
+        // 连续碰撞检测报出的接触点在球上而不在墙面上，改用从球心沿法线反方向的射线求墙面上的点。
+        // 射线要够得着真实墙面：连续碰撞检测会让球停在离墙还有一段距离的位置，最远是一步的路程（84 m/s 时 0.84 m）。
+        // 够不着的话锚点只能取球面上的点，悬在墙前，下面的"等贴到墙再形变"也就不起作用了
         Vector3 point = _rb.position - normal * Radius;
-        if (Physics.Raycast(_rb.position, -normal, out RaycastHit hit, Radius + 0.2f, ~0,
+        if (Physics.Raycast(_rb.position, -normal, out RaycastHit hit, Radius + AnchorReach, ~0,
                 QueryTriggerInteraction.Ignore) && hit.collider.attachedRigidbody != _rb)
             point = hit.point;
+        else
+        {
+            // 射线没打中：擦到棱时法线是斜的，射线从棱旁边过去。改用盒子上离球心最近的点，也就是棱本身。
+            // 盒子没有旋转，包围盒就是它的真实范围
+            var box = collider as BoxCollider;
+            if (box != null)
+                point = Vector3.Max(box.bounds.min, Vector3.Min(_rb.position, box.bounds.max));
+        }
+        SetContactFace(normal, collider, point);
+
+        // 擦棱：入射速度里朝向棱的法向分量不到一半时，接触反应按比例减弱——球只是被棱挡了一下，
+        // 不该像正面撞上去那样减速、停住再弹出去。压扁量本来就按法向速度算，这里管的是滑行的减速（FixedUpdate）和离墙爆发（TakeOff）
+        _graze = _faceEdge
+            ? Mathf.Clamp01(normalSpeed / Mathf.Max(0.5f * incoming.magnitude, 1e-3f))
+            : 1f;
 
         // 入射速度的切向分量带进压扁过程（法向分量被墙面吸收），贴墙后在 slideTime 内减速到零（见 FixedUpdate）
         _slideVelocity = Vector3.ProjectOnPlane(incoming, normal);
@@ -472,11 +608,12 @@ public class SteeredBounceController : MonoBehaviour
             : Vector3.zero;
         // 碰撞这一步沿法向继续靠近墙面，同时带一部分切向速度（见 FixedUpdate 的 preSlideRatio）；
         // 这里的速度只管到下一个物理步，之后由 FixedUpdate 每步重设
-        _rb.linearVelocity = -normal * Mathf.Max(0f, normalSpeed) + _slideVelocity * preSlideRatio;
+        float preSlide = _graze >= 1f ? preSlideRatio : Mathf.Lerp(1f, preSlideRatio, _graze);
+        _rb.linearVelocity = -normal * Mathf.Max(0f, normalSpeed) + _slideVelocity * preSlide;
 
-        // 打砖块的墙面反弹：镜面反射，速率不变
+        // 打砖块的墙面反弹：镜面反射，速率不变；再加随机偏转
         _impactDir = incoming.normalized;
-        _launchDir = Vector3.Reflect(incoming, normal).normalized;
+        _launchDir = JitterDirection(Vector3.Reflect(incoming, normal).normalized, normal);
 
         // 撞墙前的伸缩轴就是入射速度方向（一条线，不分正负）；取与出射方向同侧的表示，蓄力时由此转向出射方向。
         // 拐角时球已经在压扁、拉伸量所剩无几：压缩曲线从这里续上，而不是从撞第一面墙时的拉伸量重新消退
@@ -484,22 +621,14 @@ public class SteeredBounceController : MonoBehaviour
         if (Vector3.Dot(_impactAxis, _launchDir) < 0f) _impactAxis = -_impactAxis;
         _impactStrain = Strain;
         _squashTarget = maxSquashAngle * Mathf.Deg2Rad * Mathf.Clamp01(normalSpeed / Mathf.Max(squashRefSpeed, 0.01f));
-
-        // 压得越浅，压扁形状越厚，球心离墙的距离也同比放大（满压扁时就是 contactCenterHeight）。
-        // 球心还按满压扁的高度放的话，蓄力时拉长的形状会伸进墙里被切掉，可见厚度反而比压扁形状还薄
-        _contactCenterHeight = contactCenterHeight;
-        if (_deformer != null)
-        {
-            float full = _deformer.SquashThickness(maxSquashAngle * Mathf.Deg2Rad);
-            if (full > 1e-3f)
-                _contactCenterHeight *= _deformer.SquashThickness(_squashTarget) / full;
-        }
         _contactTime = Time.time;
 
         GroundPoint = point;
         GroundNormal = normal;
         _groundAtContact = point;
         _transformAtContact = transform.position;
+        FitSquash();
+        _squashStart = _squashPeak = _squashNow;
         // 从当前的拉伸量开始过渡到新墙面上的压扁形状；DeformAxis 和 Strain 保持撞墙前的值，避免形状跳变
         SquashAngle = 0f;
         AnchorBlend = 1f;
@@ -521,7 +650,7 @@ public class SteeredBounceController : MonoBehaviour
             float e0 = chargeStretch > 1e-4f ? Mathf.Clamp01(Strain / chargeStretch) : 0f;
             _chargeFrom = e0;
             _impactAxis = DeformAxis;
-            SquashAngle = _squashTarget;
+            SquashAngle = _squashNow;
             AnchorBlend = ChargeBlendEnd * e0;
             AxialOffset = ContactCenterOffset();
             TopLead = _leadMax * (1f - e0);
@@ -539,8 +668,8 @@ public class SteeredBounceController : MonoBehaviour
     /// </summary>
     void TakeOff()
     {
-        // 弹出爆发：以 launchSpeed × (1 + burstRatio) 飞出，多出来的速度由 DecayBurst 衰减掉
-        _burst = launchSpeed * Mathf.Max(0f, burstRatio);
+        // 弹出爆发：以 launchSpeed × (1 + burstRatio) 飞出，多出来的速度由 DecayBurst 衰减掉。擦棱时按接触反应的强度减弱
+        _burst = launchSpeed * Mathf.Max(0f, burstRatio) * _graze;
         _burst0 = Mathf.Max(_burst, 1e-6f);
         _rb.linearVelocity = _launchDir * (launchSpeed + _burst);
         _rb.angularVelocity = Vector3.zero;
@@ -552,10 +681,36 @@ public class SteeredBounceController : MonoBehaviour
         _phaseStart = Time.time;
 
         if (BounceLog.Count > 200) BounceLog.RemoveAt(0);
+        // 压到边缘或棱上时实际压扁量比按法向速度算出来的小：记过程中最大的一个，括号里注明起始和离墙时的值
+        float shown = _squashPeak * Mathf.Rad2Deg, want = _squashTarget * Mathf.Rad2Deg;
         BounceLog.Add(string.Format(
-            "{0:F2}s n=({1:F2},{2:F2}) in=({3:F2},{4:F2}) out=({5:F2},{6:F2}) contact={7:F0}ms squash={8:F0}deg",
+            "{0:F2}s n=({1:F2},{2:F2}) in=({3:F2},{4:F2}) out=({5:F2},{6:F2}) contact={7:F0}ms squash={8:F0}deg{9}",
             Time.time, GroundNormal.x, GroundNormal.y, _impactDir.x, _impactDir.y, _launchDir.x, _launchDir.y,
-            (Time.time - _contactTime) * 1000f, _squashTarget * Mathf.Rad2Deg));
+            (Time.time - _contactTime) * 1000f, shown,
+            want - shown >= 0.5f
+                ? string.Format(" (uncapped {0:F0}deg, start {1:F0}deg, end {2:F0}deg)",
+                    want, _squashStart * Mathf.Rad2Deg, _squashNow * Mathf.Rad2Deg)
+                : "")
+            + (_graze < 1f ? string.Format(" graze={0:F2}", _graze) : ""));
+    }
+
+    /// <summary>
+    /// 反弹方向的随机偏转：镜面反射后的出射方向绕垂直轴随机转 −bounceAngleJitter 到 +bounceAngleJitter 度。
+    /// 纯镜面反射加上固定的障碍物会走出闭合的折线：实测球卡在上排障碍物的顶面和天花板之间，
+    /// 每 1.85 秒重复一次，一直出不来。每次反弹偏一点，路线就不再闭合。
+    /// 转过之后必须仍然离开所撞的面：擦着面撞上来时，往面那边转会把出射方向转回面里，这时改往另一边转
+    /// </summary>
+    Vector3 JitterDirection(Vector3 dir, Vector3 normal)
+    {
+        float jitter = Mathf.Max(bounceAngleJitter, 0f);
+        if (jitter <= 0f) return dir;
+
+        float angle = Random.Range(-jitter, jitter);
+        Vector3 turned = Quaternion.AngleAxis(angle, Vector3.forward) * dir;
+        if (Vector3.Dot(turned, normal) < MinLeaveNormal)
+            turned = Quaternion.AngleAxis(-angle, Vector3.forward) * dir;
+        if (Vector3.Dot(turned, normal) < MinLeaveNormal) turned = dir;
+        return turned.normalized;
     }
 
     /// <summary>带阻尼弹簧的精确步进，任意帧长下都稳定</summary>

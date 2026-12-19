@@ -135,6 +135,29 @@ public class ContactSquashDeformer : MonoBehaviour
         return rho * (1f + Mathf.Cos(alpha)) * flat;
     }
 
+    /// <summary>压扁角度 alpha 对应的接触圆面半径（相对球半径），即 BuildProfile 里的 RimArc</summary>
+    public float SquashBaseRadius(float alpha)
+    {
+        alpha = Mathf.Clamp(alpha, 0f, 1.5f);
+        return Mathf.PI * Mathf.Sin(alpha) / (Mathf.PI - alpha + Mathf.Sin(alpha));
+    }
+
+    /// <summary>
+    /// 接触圆面半径（相对球半径）对应的压扁角度，SquashBaseRadius 的反函数，控制器用它收缩压扁量（见 FitSquash）。
+    /// 没有闭式解，用二分法求解：圆面半径随压扁角度单调增大
+    /// </summary>
+    public float SquashAngleForBaseRadius(float radius)
+    {
+        float lo = 0f, hi = 1.5f;
+        for (int k = 0; k < 24; k++)
+        {
+            float mid = 0.5f * (lo + hi);
+            if (SquashBaseRadius(mid) < radius) lo = mid;
+            else hi = mid;
+        }
+        return 0.5f * (lo + hi);
+    }
+
     /// <summary>世界坐标下的形变函数：p 为未形变的球面点</summary>
     Vector3 Eval(Vector3 p)
     {
