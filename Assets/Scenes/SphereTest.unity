@@ -231,6 +231,53 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 102485848}
   m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!1 &709318442
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 709318443}
+  - component: {fileID: 709318444}
+  m_Layer: 0
+  m_Name: Ball Tuning UI
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &709318443
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 709318442}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &709318444
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 709318442}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3f76076a384f4f6da6b1671f3a4a995f, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::BallTuningPanel
+  target: {fileID: 0}
+  position: {x: 16, y: -16}
+  size: {x: 288, y: 500}
 --- !u!1 &741089075
 GameObject:
   m_ObjectHideFlags: 0
@@ -422,21 +469,28 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SteeredBounceController
   launchPitch: 62
-  launchSpeed: 6.5
+  launchSpeed: 30
   launchRight: 1
-  compressionTime: 0.05
-  chargeTime: 0.05
-  pushTime: 0.06
-  slideTime: 0.05
+  compressionTime: 0.026
+  chargeTime: 0.036
+  pushTime: 0.064
+  slideTime: 0.06
+  preSlideRatio: 0.3
   maxSquashAngle: 80
-  squashRefSpeed: 5.5
-  contactCenterHeight: 0.55
-  chargeStretch: 0.4
+  squashRefSpeed: 5.34
+  contactCenterHeight: 0.59
+  chargeStretch: 0.8
   topLeadTime: 0.025
+  maxTopLead: 0.1
+  impactLead: 0.15
   deformFrequency: 10
   deformDamping: 0.32
-  stretchPerSpeed: 0.06
+  stretchPerSpeed: 0.0188
+  maxStretch: 0.112
   releaseKick: 0
+  burstRatio: 1
+  burstDecay: 0.087
+  burstStretch: 0.6
   respawnY: -5
 --- !u!114 &974669029
 MonoBehaviour:
@@ -452,9 +506,9 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::ContactSquashDeformer
   segments: 64
   rings: 32
-  bulgeRatio: 0.45
+  bulgeRatio: 0.1
   rimSoftness: 0.04
-  topFlatten: 0.8
+  topFlatten: 1
   groundSoftness: 0.04
 --- !u!1 &1106795856
 GameObject:
@@ -1246,3 +1300,4 @@ SceneRoots:
   - {fileID: 1106795857}
   - {fileID: 2011877225}
   - {fileID: 741089076}
+  - {fileID: 709318443}

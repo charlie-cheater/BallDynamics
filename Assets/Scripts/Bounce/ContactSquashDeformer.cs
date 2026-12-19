@@ -18,11 +18,11 @@ public class ContactSquashDeformer : MonoBehaviour
     [Tooltip("纬向分段")]
     public int rings = 32;
     [Tooltip("伸缩形状：侧向补偿比例（拉伸时变细、压扁时变宽）")]
-    public float bulgeRatio = 0.45f;
+    public float bulgeRatio = 0.1f;
     [Tooltip("接触圆面边缘的圆滑宽度（相对半径）")]
     public float rimSoftness = 0.08f;
     [Tooltip("压扁时顶面的额外压平程度（高度比例）：1 = 顶面保持球面，越小顶面越平，宽度按体积补偿")]
-    [Range(0.5f, 1f)] public float topFlatten = 0.8f;
+    [Range(0.5f, 1f)] public float topFlatten = 1f;
     [Tooltip("地面软钳位的圆滑宽度（相对半径）")]
     public float groundSoftness = 0.04f;
 
