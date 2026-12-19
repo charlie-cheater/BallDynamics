@@ -2,11 +2,16 @@
 
 在本项目里通过 Unity MCP（包 `com.unity.pipeline` 1.1.0，已在 `Packages/manifest.json` 中）操作编辑器时需要知道的事。每一条都是实际踩过的坑。验证用的两段脚本骨架在最后。
 
+命令名说明：本文写的是 MCP 工具名（`editor status`、`script_eval`）。经 Unity CLI 调用时写成 `unity command <组> <名>`，例如 `unity command editor status`、`unity command script eval`；参数用 `--名字 值` 传，用法看 `unity command <组> <名> --help`。ZCode 不在 `unity mcp configure` 支持的客户端列表里，服务器条目要手动写进 ZCode 的 MCP 配置（`unity.exe mcp --tool-groups --project-path <项目路径>`，stdio）。
+
 ## 1. 动手之前
 
 - **先查 `editor status`**。所有者可能正在用编辑器：开着播放模式、停在暂停、正盯着 Game 视图。这种时候只做只读查询（状态、层级、字段），不要停止播放、不要触发编译。
 - 播放模式下 `scene save` 会失败。运行时对组件、材质、相机做的改动在退出播放模式后都会还原。
 - 仓库根目录和 `docs/` 在 `Assets/` 之外，往那里写文件不会触发 Unity 导入。
+- **编辑器开着场景时从外部改场景文件**（文件工具、git），刷新后会弹出模态对话框 "The open scene(s) have been modified externally… [Reload / Ignore]"，所有 MCP 命令都被阻塞。场景没有未保存改动时选 Reload。CLI 没有关对话框的命令：对话框是 Unity 进程里类名为 `#32770` 的顶层窗口，用 Win32 `EnumWindows` 按 PID 找到它，再对标题为 Reload 的子按钮发 `BM_CLICK`（PowerShell 脚本即可）。
+- **在播放模式中改了场景文件，退出播放后不会弹上面那个对话框**，内存里的场景还是旧值，编译也是正常的，只有读字段才看得出来。固化参数前先确认编辑器已停止；改完场景文件后一律用 `unity command scene open --path Assets/Scenes/<场景>.unity` 显式从磁盘重载，再逐项读字段核对。
+- **滑条范围放宽之后拖不准确**：速度滑条放到 60 之后，所有者想拖回 30 会落在 29.93 这类值上。读运行时参数时，离整数只差一点点的值要先问所有者是不是有意的。
 
 ## 2. 改了脚本之后
 
@@ -23,6 +28,7 @@
 ## 3. 播放模式与采样
 
 - `editor_playmode start` 要等进入播放模式的域重载结束才返回，此时 `Time.time` 已经走过十几秒。想看开头就重置对象，不要指望从零开始录。
+- 经 Unity CLI 1.4.0 调用 `unity command editor.playmode start` 是立即返回的，不等域重载，要自己轮询 `Application.isPlaying`。长脚本用 `unity command script eval --file <路径>`，文件放在仓库外，省去 shell 转义。
 - 编辑器在后台时不会推进播放循环。**`start` 之后立刻**调 `editor set_auto_tick`（`enabled: true`，`interval-ms: 4`），再去挂记录器；否则循环几秒内就停，`editor status` 显示 `playMode: "paused"`。结束前恢复 `enabled: false`——这个开关会持久化，所有者默认关着。
 - 播放模式有时会停在暂停状态（所有者按了暂停，或者编辑器自己停了），`isPaused` 为真而 `autoTick` 仍开着。跨越暂停的记录器还在，但时间戳会被拉长。`editor_playmode pause` 是开关，看它返回的 `paused` 值再决定要不要再切一次。
 - 项目设置里 Run In Background 是所有者自己开的，不要动。
@@ -38,6 +44,7 @@
 
 - **不要读 `MeshFilter.mesh`**。这个属性的读操作会隐式生成一个副本，之后渲染的是那个冻结的副本而不是脚本写入的网格，整个验证过程的图像都会一模一样。读 `sharedMesh`。另外 `Mesh.SetVertices` 写入的内容在同一次调用里通过 `vertices` 属性是读不到的。
 - `capture game_view` 在编辑器处于后台时返回纯色帧，先开自动步进。要传 `camera: "Main Camera"`，否则画面会被压扁成 Game 面板的宽高比，球看起来像鸡蛋。
+- 经 CLI 调用时，`capture game_view` 默认 `--source screen`，截的是 Game 窗口自己的画面，包含 Screen Space - Overlay 的界面，不会压扁；`--output-path Screenshots/x.png` 直接存文件。
 - 用 `Camera.Render()` 渲染到 RenderTexture 再 `ReadPixels` 到 `Texture2D`，得到的图像方向是正的，`EncodeToPNG` 直接可用，不要再上下翻转。往图集里写第 r 行时，目标纵坐标用 `(总行数 − 1 − r) × 格子边长`，第一行才会在图片顶部。每条条带用一张独立的图集，共用的话只剩最后一条。
 
 ## 6. 组件与场景操作
@@ -51,9 +58,16 @@
 ## 7. 形变与物理相关的坑
 
 - **插值刚体不要瞬移**。设置 `rb.position` 会让渲染位置在传送前的姿态上停最多一个物理步，然后跳过去。
-- **碰撞事件比画面上的接触早**，球会提前停在离墙 0.015–0.09 m 的位置（见 [DESIGN.md](DESIGN.md) 3.2）。要判断"球贴到墙没有"，用 `Dot(rb.position − GroundPoint, GroundNormal) − Radius`，注意相减的方向。触发条件要放宽（比如间隙 ≤ 0.1 m），不要按"墙面 − 半径"的极限值算。
+- **碰撞事件比画面上的接触早**，球会提前停在离墙 0.01–0.15 m 的位置（30 m/s 时，见 [DESIGN.md](DESIGN.md) 3.2）。要判断"球贴到墙没有"，用 `Dot(rb.position − GroundPoint, GroundNormal) − Radius`，注意相减的方向。触发条件要放宽（比如间隙 ≤ 0.1 m），不要按"墙面 − 半径"的极限值算。
 - 压扁形状的底面锚在射线求出的墙面点上，不要锚在"球心沿法线退一个半径"的位置。
 - 碰撞回调里读到的接触点在球上，不在墙面上。
+- **测触墙时序要锁渲染帧率**：`Time.captureFramerate = 60`。后台编辑器的帧间隔不均匀，不锁的话结果随机。按物理步采样要挂 `MonoBehaviour` 在 `FixedUpdate` 里做。详见 [PROGRESS.md](PROGRESS.md) 的"验证方式"。
+- **运行时程序集里不能用 `UnityEditor.SessionState`**。挂在球上的临时记录器要把结果写进自己的静态字段，再用 `script eval` 去读。
+- **编译状态显示 `completed` 不等于新代码已加载**，域重载还要一点时间。验证前轮询"新加的私有字段是否已出现在已加载的类型上"（反射），出现之后再跑。
+- **条带图的相机位置按预测撞墙点算**，30 m/s 时一步 0.3 m，预测误差会让取景框偏到场内。高速下先确认 `Screenshots/` 里那一张确实拍到了墙和球，再用它当证据。
+- **用代码搭 uGUI 时，一个 RectTransform 的锚点只由一个辅助函数设**。先调"顶边对齐"再调"四向拉伸"，后者会把前者的纵向锚点覆盖掉，所有行叠在同一位置。功能测试（行数、字段读写）全过也发现不了，要截图看。
+- **验证界面布局要截图**。`GetComponentsInChildren` 能确认对象都在，但看不出它们画在哪。
+- **编译状态里的 `generation` 不一定递增**：编辑器有时复用同一代号重新编译。判断"新代码已加载"看 `failed: false` 加上反射确认新成员存在，不要只比代号。
 
 ## 8. 验证方法
 
