@@ -7,6 +7,7 @@ using UnityEngine;
 /// 不受物理步长和连续碰撞检测"提前停车"的影响。
 /// 每一段运动用球形投射（Physics.SphereCast）找最先碰到的碰撞体：墙面和障碍物的面得到面法线，
 /// 方块的棱得到"棱点指向球心"的法线，两者都做镜面反射。所以把球放进任何一块有碰撞体的场地都能用。
+/// 所有球在 Ball 层上，球与球之间不碰撞：投射不查这一层，别的球不会被当成墙。
 /// </summary>
 public class PlainBounceBall : MonoBehaviour
 {
@@ -30,10 +31,14 @@ public class PlainBounceBall : MonoBehaviour
     const float MinLeaveNormal = 0.05f;   // 出射方向在接触法线上的最小分量：随机偏转不能把球转回碰撞体里
 
     Vector3 _dir;          // 飞行方向（单位向量），反弹时按接触法线做镜面反射
+    int _castMask = ~0;    // 球形投射的层掩码：除球所在的层以外的所有层
 
     void Start()
     {
         if (followSpeedOf == null) followSpeedOf = FindAnyObjectByType<SteeredBounceController>();
+
+        int ballLayer = LayerMask.NameToLayer("Ball");
+        _castMask = ballLayer >= 0 ? ~(1 << ballLayer) : ~0;
 
         float pitch = launchPitch * Mathf.Deg2Rad;
         _dir = new Vector3(Mathf.Cos(pitch) * (launchRight ? 1f : -1f), Mathf.Sin(pitch), 0f);
@@ -68,7 +73,7 @@ public class PlainBounceBall : MonoBehaviour
         bool clear = false;                      // 这一段投射没有碰到任何东西
         for (int i = 0; i < maxBouncesPerFrame && remain > 0f; i++)
         {
-            if (!Physics.SphereCast(p, radius, _dir, out RaycastHit hit, remain, ~0, QueryTriggerInteraction.Ignore))
+            if (!Physics.SphereCast(p, radius, _dir, out RaycastHit hit, remain, _castMask, QueryTriggerInteraction.Ignore))
             {
                 clear = true;
                 break;
